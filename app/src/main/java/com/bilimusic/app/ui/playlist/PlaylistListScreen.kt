@@ -11,6 +11,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -178,32 +179,42 @@ fun PlaylistListScreen(
                                         .onGloballyPositioned {
                                             itemBounds[playlist.id] = it.boundsInRoot()
                                         }
+                                        // 拖起的卡片画在最上层，避免被后面的卡片盖住
+                                        .zIndex(if (draggingId == playlist.id) 1f else 0f)
                                         .pointerInput(playlist.id) {
                                             detectDragGesturesAfterLongPress(
-                                                onDragStart = {
+                                                onDragStart = { offset ->
                                                     draggingId = playlist.id
                                                     dragDelta = Offset.Zero
+                                                    dragPointer = (itemBounds[playlist.id]?.topLeft ?: Offset.Zero) + offset
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 },
                                                 onDrag = { change, amount ->
+                                                    // 拖动过程中只跟手，不改列表顺序：
+                                                    // 旧实现在每帧 onDrag 里立即 move 并清零位移，两张卡片会互相判进、
+                                                    // 来回互踢，表现为「鬼畜闪动」。
                                                     change.consume()
                                                     dragDelta += amount
-                                                    val sourceRect = itemBounds[playlist.id] ?: return@detectDragGesturesAfterLongPress
-                                                    val pointer = sourceRect.topLeft + change.position
-                                                    dragPointer = pointer
-                                                    val targetId = itemBounds.entries
-                                                        .firstOrNull { it.key != playlist.id && it.value.contains(pointer) }
-                                                        ?.key ?: return@detectDragGesturesAfterLongPress
-                                                    val list = latestPlaylists
-                                                    val fromIndex = list.indexOfFirst { it.id == playlist.id }
-                                                    val toIndex = list.indexOfFirst { it.id == targetId }
-                                                    if (fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
-                                                        viewModel.movePlaylist(fromIndex, toIndex)
-                                                        dragDelta = Offset.Zero
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    }
+                                                    val sourceRect = itemBounds[playlist.id]
+                                                        ?: return@detectDragGesturesAfterLongPress
+                                                    dragPointer = sourceRect.topLeft + change.position
                                                 },
                                                 onDragEnd = {
+                                                    val pointer = dragPointer
+                                                    val others = itemBounds.entries.filter { it.key != playlist.id }
+                                                    val targetId = others.firstOrNull { it.value.contains(pointer) }?.key
+                                                        ?: others.minByOrNull {
+                                                            (it.value.center - pointer).getDistanceSquared()
+                                                        }?.key
+                                                    if (targetId != null) {
+                                                        val list = latestPlaylists
+                                                        val fromIndex = list.indexOfFirst { it.id == playlist.id }
+                                                        val toIndex = list.indexOfFirst { it.id == targetId }
+                                                        if (fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
+                                                            viewModel.movePlaylist(fromIndex, toIndex)
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        }
+                                                    }
                                                     draggingId = null
                                                     dragDelta = Offset.Zero
                                                 },
