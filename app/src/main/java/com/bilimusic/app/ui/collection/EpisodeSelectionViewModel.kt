@@ -189,7 +189,10 @@ class EpisodeSelectionViewModel @Inject constructor(
             ) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(addingToPlaylist = false, playlistPickerOpen = false) }
-                    _events.send(EpisodeSelectionEvent.Message(describeAdd(result.data, targetTitle)))
+                    // 成功时选择器关闭就是回执；有重复被跳过时才需要数字说明。
+                    if (result.data.skippedAsDuplicate > 0) {
+                        _events.send(EpisodeSelectionEvent.Message(describeAdd(result.data, targetTitle)))
+                    }
                 }
 
                 is ApiResult.Error -> {

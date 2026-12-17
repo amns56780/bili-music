@@ -116,7 +116,6 @@ class LocalMusicViewModel @Inject constructor(
             return
         }
         playbackConnection.playSongs(chosen.map { it.toSong() }, 0)
-        viewModelScope.launch { _messages.send("开始播放本地音乐：${chosen.size} 首") }
     }
 
     /**
@@ -161,14 +160,13 @@ class LocalMusicViewModel @Inject constructor(
         viewModelScope.launch {
             val result = playlistRepository.addSongs(targetPlaylistId, chosen.map { it.toDraft() })
             clearSelection()
-            _messages.send(
-                buildString {
-                    append("已导入 ${result.inserted} 首到「$targetTitle」")
-                    if (result.skippedAsDuplicate > 0) {
-                        append("；${result.skippedAsDuplicate} 首已存在，跳过重复")
-                    }
-                },
-            )
+            // 导入成功本身的回执是选择被清空、选择器关闭；只有「跳过重复」需要额外解释。
+            if (result.skippedAsDuplicate > 0) {
+                _messages.send(
+                    "已导入 ${result.inserted} 首到「$targetTitle」；" +
+                        "${result.skippedAsDuplicate} 首已存在，跳过重复",
+                )
+            }
         }
     }
 

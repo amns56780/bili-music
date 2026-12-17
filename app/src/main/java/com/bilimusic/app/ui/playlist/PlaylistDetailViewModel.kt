@@ -41,6 +41,7 @@ data class PlaylistDetailUiState(
 
 sealed interface PlaylistDetailEvent {
     data class Message(val text: String) : PlaylistDetailEvent
+    data class SongAdded(val songId: Long) : PlaylistDetailEvent
     data object PlaylistDeleted : PlaylistDetailEvent
 }
 
@@ -49,6 +50,7 @@ data class AddSongUiState(
     val dialogOpen: Boolean = false,
     val input: String = "",
     val submitting: Boolean = false,
+    val inlineMessage: String? = null,
 ) {
     val canSubmit: Boolean get() = !submitting && input.isNotBlank()
 }
@@ -60,6 +62,15 @@ enum class SongBatchAction { COPY, MOVE }
 data class BatchTargetUiState(
     val action: SongBatchAction,
     val playlists: List<Playlist> = emptyList(),
+)
+
+/** 上一笔拖动排序的快照。撤销按曲目 id 与完整顺序恢复，不靠旧索引。 */
+data class LastSongMove(
+    val songId: Long,
+    val fromIndex: Int,
+    val toIndex: Int,
+    val beforeIds: List<Long>,
+    val afterIds: List<Long>,
 )
 
 @HiltViewModel
@@ -130,6 +141,9 @@ class PlaylistDetailViewModel @Inject constructor(
     private val _batchTarget = MutableStateFlow<BatchTargetUiState?>(null)
     val batchTarget: StateFlow<BatchTargetUiState?> = _batchTarget.asStateFlow()
 
+    private val _lastMove = MutableStateFlow<LastSongMove?>(null)
+    val lastMove: StateFlow<LastSongMove?> = _lastMove.asStateFlow()
+
     /** 长按曲目进入多选，并把这一首勾上 */
     fun enterSelection(songId: Long) {
         _selectionMode.value = true
@@ -162,17 +176,49 @@ class PlaylistDetailViewModel @Inject constructor(
         _selectedSongIds.value = ids.toSet()
     }
 
-    /** 拖动排序：把歌单内第 fromIndex 首移动到 toIndex */
-    fun moveSong(fromIndex: Int, toIndex: Int) {
+    /**
+     * 拖动排序：把 [songId] 移到 [toIndex]。
+     * 先在内存记下完整前后顺序供「撤销刚才的移动」使用，再写库。
+     */
+    fun moveSong(songId: Long, toIndex: Int) {
         val songs = uiState.value.songs
-        if (fromIndex !in songs.indices || toIndex !in songs.indices) return
-        if (fromIndex == toIndex) return
-        val reordered = songs.toMutableList()
-        val moved = reordered.removeAt(fromIndex)
-        reordered.add(toIndex, moved)
-        viewModelScope.launch {
-            repository.reorderSongs(playlistId, reordered.map { it.id })
+        val fromIndex = songs.indexOfFirst { it.id == songId }
+        if (fromIndex < 0 || toIndex !in songs.indices || fromIndex == toIndex) return
+        val beforeIds = songs.map { it.id }
+        val afterIds = beforeIds.toMutableList().apply {
+            val moved = removeAt(fromIndex)
+            add(toIndex, moved)
         }
+        _lastMove.value = LastSongMove(
+            songId = songId,
+            fromIndex = fromIndex,
+            toIndex = toIndex,
+            beforeIds = beforeIds,
+            afterIds = afterIds,
+        )
+        viewModelScope.launch { repository.reorderSongs(playlistId, afterIds) }
+    }
+
+    /** 菜单里的「上移一位 / 下移一位」。 */
+    fun moveSongBy(songId: Long, delta: Int) {
+        val fromIndex = uiState.value.songs.indexOfFirst { it.id == songId }
+        if (fromIndex < 0) return
+        moveSong(songId, fromIndex + delta)
+    }
+
+    /** 撤销上一笔拖动排序；歌单内容已经变化时拒绝并清掉旧快照。 */
+    fun undoLastMove(): Boolean {
+        val last = _lastMove.value ?: return false
+        _lastMove.value = null
+        val currentIds = uiState.value.songs.map { it.id }
+        if (currentIds != last.afterIds) {
+            viewModelScope.launch {
+                _events.send(PlaylistDetailEvent.Message("歌单已经变化，无法撤销刚才的移动"))
+            }
+            return false
+        }
+        viewModelScope.launch { repository.reorderSongs(playlistId, last.beforeIds) }
+        return true
     }
 
     /** 打开「选择目标歌单」对话框（排除当前歌单 —— 复制/移动到自己没意义） */
@@ -201,6 +247,7 @@ class PlaylistDetailViewModel @Inject constructor(
         val ids = _selectedSongIds.value
         if (ids.isEmpty()) return
         _batchTarget.value = null
+        _lastMove.value = null
         viewModelScope.launch {
             val result = when (target.action) {
                 SongBatchAction.COPY -> repository.copySongsTo(playlistId, targetPlaylistId, ids)
@@ -208,16 +255,16 @@ class PlaylistDetailViewModel @Inject constructor(
             }
             val verb = if (target.action == SongBatchAction.COPY) "复制" else "移动"
             exitSelection()
-            _events.send(
-                PlaylistDetailEvent.Message(
-                    buildString {
-                        append("已$verb ${result.inserted} 首到「$targetTitle」")
-                        if (result.skippedAsDuplicate > 0) {
-                            append("；${result.skippedAsDuplicate} 首已在目标歌单，跳过重复")
-                        }
-                    },
-                ),
-            )
+            // 正常成功已经没有可读的成功提示：列表的收拢、新增和计数变化就是回执。
+            // 只有「有曲目被跳过」这种需要解释的副作用还用 Snackbar。
+            if (result.skippedAsDuplicate > 0) {
+                _events.send(
+                    PlaylistDetailEvent.Message(
+                        "已$verb ${result.inserted} 首到「$targetTitle」；" +
+                            "${result.skippedAsDuplicate} 首已在目标歌单，跳过重复",
+                    ),
+                )
+            }
         }
     }
 
@@ -232,7 +279,6 @@ class PlaylistDetailViewModel @Inject constructor(
     fun downloadSong(song: Song) {
         viewModelScope.launch {
             downloadRepository.enqueueSongs(listOf(song))
-            _events.send(PlaylistDetailEvent.Message("已加入下载队列：${song.title}"))
         }
     }
 
@@ -245,9 +291,6 @@ class PlaylistDetailViewModel @Inject constructor(
         }
         viewModelScope.launch {
             downloadRepository.enqueueSongs(songs)
-            _events.send(
-                PlaylistDetailEvent.Message("已加入下载队列：${songs.size} 首（并发 2，慢慢来）"),
-            )
         }
     }
 
@@ -256,7 +299,6 @@ class PlaylistDetailViewModel @Inject constructor(
         viewModelScope.launch {
             val qualityId = qualityIdFlow.value
             downloadRepository.removeDownload(downloadRepository.cacheKeyOf(song, qualityId))
-            _events.send(PlaylistDetailEvent.Message("已删除缓存：${song.title}"))
         }
     }
 
@@ -298,7 +340,9 @@ class PlaylistDetailViewModel @Inject constructor(
     // ---------------- 粘贴 BV / AV / 链接 加单曲 ----------------
 
     fun openAddSongDialog() {
-        _addSongState.update { it.copy(dialogOpen = true, input = "") }
+        _addSongState.update {
+            it.copy(dialogOpen = true, input = "", submitting = false, inlineMessage = null)
+        }
     }
 
     fun closeAddSongDialog() {
@@ -306,7 +350,7 @@ class PlaylistDetailViewModel @Inject constructor(
     }
 
     fun onAddSongInputChange(value: String) {
-        _addSongState.update { it.copy(input = value) }
+        _addSongState.update { it.copy(input = value, inlineMessage = null) }
     }
 
     fun submitAddSong() {
@@ -317,11 +361,24 @@ class PlaylistDetailViewModel @Inject constructor(
         }
         if (_addSongState.value.submitting) return
         viewModelScope.launch {
-            _addSongState.update { it.copy(submitting = true) }
+            _addSongState.update { it.copy(submitting = true, inlineMessage = null) }
+            val beforeIds = repository.getSongs(playlistId).map { it.id }.toSet()
             when (val result = importRepository.addSongToPlaylist(playlistId, raw)) {
                 is ApiResult.Success -> {
-                    _addSongState.update { it.copy(submitting = false, dialogOpen = false, input = "") }
-                    _events.send(PlaylistDetailEvent.Message(result.data.message))
+                    if (result.data.added) {
+                        _addSongState.update {
+                            it.copy(submitting = false, dialogOpen = false, input = "", inlineMessage = null)
+                        }
+                        _lastMove.value = null
+                        // 没有新 id 可拿：用提交前后的集合差找到新行，供滚动和高亮使用。
+                        val added = repository.getSongs(playlistId).firstOrNull { it.id !in beforeIds }
+                        if (added != null) _events.send(PlaylistDetailEvent.SongAdded(added.id))
+                    } else {
+                        // 重复时留在弹窗里：保留输入，让用户直接改下一段；不再弹一条会消失的 Snackbar。
+                        _addSongState.update {
+                            it.copy(submitting = false, inlineMessage = result.data.message)
+                        }
+                    }
                 }
 
                 is ApiResult.Error -> {
@@ -334,9 +391,9 @@ class PlaylistDetailViewModel @Inject constructor(
 
     /** 从歌单移除单曲（用户要求：能去掉某个特定分P/单曲） */
     fun removeSong(song: Song) {
+        _lastMove.value = null
         viewModelScope.launch {
             repository.removeSong(song.id)
-            _events.send(PlaylistDetailEvent.Message("已从歌单移除「${song.title}」"))
         }
     }
 
@@ -347,17 +404,17 @@ class PlaylistDetailViewModel @Inject constructor(
             if (cover.isNullOrBlank()) {
                 _events.send(PlaylistDetailEvent.Message("这首歌没有封面，换一首试试"))
             } else {
+                _lastMove.value = null
                 repository.updatePlaylistCover(playlistId, cover)
-                _events.send(PlaylistDetailEvent.Message("封面已更新"))
             }
         }
     }
 
     /** 恢复默认封面 */
     fun clearCover() {
+        _lastMove.value = null
         viewModelScope.launch {
             repository.updatePlaylistCover(playlistId, null)
-            _events.send(PlaylistDetailEvent.Message("已恢复默认封面"))
         }
     }
 
@@ -381,32 +438,16 @@ class PlaylistDetailViewModel @Inject constructor(
                 desiredTitle = title,
                 findConflict = { repository.findNameConflict(it, exceptId = playlistId) },
                 overwrite = { repository.deleteByTitle(it.existingTitle) },
-            ) ?: run {
-                _events.send(PlaylistDetailEvent.Message("已取消重命名"))
-                return@launch
-            }
+            ) ?: return@launch
+            _lastMove.value = null
             repository.renamePlaylist(playlistId, resolved.title)
-            _events.send(
-                PlaylistDetailEvent.Message(
-                    if (resolved.overwritten) {
-                        "已覆盖同名歌单，重命名为「${resolved.title}」"
-                    } else {
-                        "已重命名为「${resolved.title}」"
-                    },
-                ),
-            )
         }
     }
 
     fun deletePlaylist() {
+        _lastMove.value = null
         viewModelScope.launch {
-            val current = repository.getPlaylist(playlistId)
             repository.deletePlaylist(playlistId)
-            _events.send(
-                PlaylistDetailEvent.Message(
-                    if (current != null) "已删除歌单「${current.title}」" else "歌单已删除",
-                ),
-            )
             _events.send(PlaylistDetailEvent.PlaylistDeleted)
         }
     }

@@ -62,18 +62,8 @@ class PlaylistListViewModel @Inject constructor(
                 desiredTitle = title,
                 findConflict = { repository.findNameConflict(it) },
                 overwrite = { repository.deleteByTitle(it.existingTitle) },
-            ) ?: run {
-                _messages.send("已取消创建歌单")
-                return@launch
-            }
+            ) ?: return@launch
             repository.createPlaylist(resolved.title)
-            _messages.send(
-                if (resolved.overwritten) {
-                    "已覆盖同名歌单，创建「${resolved.title}」"
-                } else {
-                    "已创建歌单「${resolved.title}」"
-                },
-            )
         }
     }
 
@@ -97,25 +87,14 @@ class PlaylistListViewModel @Inject constructor(
                 desiredTitle = title,
                 findConflict = { repository.findNameConflict(it, exceptId = playlistId) },
                 overwrite = { repository.deleteByTitle(it.existingTitle) },
-            ) ?: run {
-                _messages.send("已取消重命名")
-                return@launch
-            }
+            ) ?: return@launch
             repository.renamePlaylist(playlistId, resolved.title)
-            _messages.send(
-                if (resolved.overwritten) {
-                    "已覆盖同名歌单，重命名为「${resolved.title}」"
-                } else {
-                    "已重命名为「${resolved.title}」"
-                },
-            )
         }
     }
 
     fun deletePlaylist(playlist: Playlist) {
         viewModelScope.launch {
             repository.deletePlaylist(playlist.id)
-            _messages.send("已删除歌单「${playlist.title}」")
         }
     }
 

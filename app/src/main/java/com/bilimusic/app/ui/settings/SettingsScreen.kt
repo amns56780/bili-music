@@ -166,7 +166,7 @@ fun SettingsScreen(
                             icon = Icons.Outlined.SdStorage,
                             title = "缓存管理",
                             subtitle = "已用 ${SettingsViewModel.formatBytes(uiState.cacheUsedBytes)} / " +
-                                "上限 ${SettingsViewModel.formatBytes(uiState.cacheLimitBytes)}，" +
+                                "上限 ${SettingsViewModel.formatBytes(uiState.cacheLimitBytes)}（重启 App 后生效），" +
                                 "已缓存 ${downloads.size} 首",
                             onClick = viewModel::openCacheDialog,
                         )

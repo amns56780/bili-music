@@ -1,5 +1,6 @@
 package com.bilimusic.app.ui.playlist
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -62,8 +63,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,7 +77,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -114,6 +112,20 @@ import com.bilimusic.app.ui.components.EmptyState
 import com.bilimusic.app.ui.components.LoadingState
 import com.bilimusic.app.ui.components.TextInputDialog
 import com.bilimusic.app.ui.local.LocalBadge
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import com.bilimusic.app.ui.components.EdgeAutoScrollEffect
+import kotlinx.coroutines.delay
 
 /**
  * 多选模式的底部操作栏：显示已选数量 + 「复制到歌单」「移动到歌单」。
@@ -133,19 +145,19 @@ private fun BatchActionBar(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text(
-                text = "已选 $selectedCount 首",
+                text = if (selectedCount > 0) "已选 $selectedCount 首" else "未选择曲目",
                 style = MaterialTheme.typography.titleSmall,
                 color = if (selectedCount > 0) {
                     MaterialTheme.colorScheme.primary
                 } else {
-                    MaterialTheme.colorScheme.error
+                    MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
             if (selectedCount == 0) {
                 Text(
-                    text = "请至少选择 1 首",
+                    text = "点选歌曲，或用顶部的「全选」",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -242,7 +254,11 @@ private fun DownloadStatusIndicator(
             Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(
                     progress = { info.progress.coerceIn(0f, 1f) },
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier
+                        .size(20.dp)
+                        .semantics {
+                            contentDescription = "正在下载 ${(info.progress.coerceIn(0f, 1f) * 100).toInt()}%"
+                        },
                     strokeWidth = 2.dp,
                 )
             }
@@ -250,7 +266,12 @@ private fun DownloadStatusIndicator(
 
         DownloadStatus.QUEUED -> {
             Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .semantics { contentDescription = "排队下载中" },
+                    strokeWidth = 2.dp,
+                )
             }
         }
 
@@ -301,6 +322,7 @@ fun PlaylistDetailScreen(
     val selectionMode by viewModel.selectionMode.collectAsStateWithLifecycle()
     val selectedSongIds by viewModel.selectedSongIds.collectAsStateWithLifecycle()
     val batchTarget by viewModel.batchTarget.collectAsStateWithLifecycle()
+    val lastMove by viewModel.lastMove.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -320,64 +342,108 @@ fun PlaylistDetailScreen(
     val itemBounds = remember { mutableStateMapOf<Long, Rect>() }
     val listBounds = remember { mutableStateOf(Rect(0f, 0f, 0f, 0f)) }
     var draggingSongId by remember { mutableStateOf<Long?>(null) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var dragPointerY by remember { mutableFloatStateOf(0f) }
-    var dragStartIndex by remember { mutableIntStateOf(-1) }
     var dragTargetIndex by remember { mutableIntStateOf(-1) }
+    var pendingOrderIds by remember { mutableStateOf<List<Long>?>(null) }
+    var highlightSongId by remember { mutableStateOf<Long?>(null) }
+    var pendingFocusSongId by remember { mutableStateOf<Long?>(null) }
+    var pendingSnackbar by remember { mutableStateOf("") }
     var boxSelecting by remember { mutableStateOf(false) }
     var bandActive by remember { mutableStateOf(false) }
     var bandStart by remember { mutableStateOf(Offset.Zero) }
     var bandCurrent by remember { mutableStateOf(Offset.Zero) }
     val overlayBounds = remember { mutableStateOf(Rect(0f, 0f, 0f, 0f)) }
     val latestSongs by rememberUpdatedState(uiState.songs)
+    val view = LocalView.current
+
+    val previewSongs = remember(uiState.songs, draggingSongId, dragTargetIndex) {
+        previewDragSongs(uiState.songs, draggingSongId, dragTargetIndex)
+    }
+    val pendingSongs = remember(uiState.songs, pendingOrderIds) {
+        orderSongsByPendingIds(uiState.songs, pendingOrderIds)
+    }
+    val displaySongs = if (draggingSongId != null) previewSongs else pendingSongs
+
+    fun refreshDragTarget() {
+        val id = draggingSongId ?: return
+        val preview = previewDragSongs(latestSongs, id, dragTargetIndex)
+        val target = dragTargetIndexFor(preview, id, dragPointerY, itemBounds, dragTargetIndex)
+        if (target in preview.indices && target != dragTargetIndex) {
+            dragTargetIndex = target
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
 
     // 退出多选时同时退出框选
     LaunchedEffect(selectionMode) {
         if (!selectionMode) boxSelecting = false
     }
 
-    // 拖动到列表上下边缘时自动滚动
-    LaunchedEffect(draggingSongId) {
-        while (draggingSongId != null) {
-            val top = listBounds.value.top
-            val bottom = listBounds.value.bottom
-            val margin = 130f
-            // 列表滚动时同步补偿 dragOffsetY，让被拖的行保持在手指下方
-            when {
-                dragPointerY in 0f..(top + margin) -> {
-                    listState.scrollBy(-16f)
-                    dragOffsetY += 16f
-                }
-                dragPointerY >= bottom - margin -> {
-                    listState.scrollBy(16f)
-                    dragOffsetY -= 16f
-                }
-            }
-            withFrameNanos { }
-        }
+    // 系统返回键先退出框选，再退出多选；都没有时才走导航返回。
+    BackHandler(enabled = selectionMode || boxSelecting) {
+        if (boxSelecting) boxSelecting = false else viewModel.exitSelection()
     }
 
-    // 框选拖到边缘时自动滚动
-    LaunchedEffect(bandActive) {
-        while (bandActive) {
-            val y = overlayBounds.value.top + bandCurrent.y
-            val top = listBounds.value.top
-            val bottom = listBounds.value.bottom
-            when {
-                y <= top + 110f -> listState.scrollBy(-14f)
-                y >= bottom - 110f -> listState.scrollBy(14f)
-            }
-            withFrameNanos { }
-        }
+    // 新加的曲目：等 uiState 出现后滚到可见，并短暂高亮。
+    LaunchedEffect(pendingFocusSongId, displaySongs) {
+        val id = pendingFocusSongId ?: return@LaunchedEffect
+        val index = displaySongs.indexOfFirst { it.id == id }
+        if (index < 0) return@LaunchedEffect
+        pendingFocusSongId = null
+        listState.animateScrollToItem(index + 1)
+        highlightSongId = id
     }
+    LaunchedEffect(highlightSongId) {
+        val id = highlightSongId ?: return@LaunchedEffect
+        delay(600)
+        if (highlightSongId == id) highlightSongId = null
+    }
+
+    // 数据库 Flow 回来以后丢掉乐观顺序，避免长时间盖住后续变更。
+    LaunchedEffect(uiState.songs, pendingOrderIds) {
+        val pending = pendingOrderIds ?: return@LaunchedEffect
+        if (uiState.songs.map { it.id } == pending) pendingOrderIds = null
+    }
+
+    // 拖动到列表上下边缘时自动滚动：56dp 热区，越靠边越快，消耗多少才补多少。
+    EdgeAutoScrollEffect(
+        active = draggingSongId != null,
+        pointerY = { dragPointerY },
+        viewport = { listBounds.value },
+        scroll = { delta -> listState.scrollBy(delta) },
+        onScrollConsumed = { refreshDragTarget() },
+    )
+
+    // 框选拖到边缘时复用同一套滚动规则，并重新计算矩形范围内的曲目。
+    EdgeAutoScrollEffect(
+        active = bandActive,
+        pointerY = { overlayBounds.value.top + bandCurrent.y },
+        viewport = { listBounds.value },
+        scroll = { delta -> listState.scrollBy(delta) },
+        onScrollConsumed = {
+            viewModel.setSelection(
+                bandSelectedIds(bandStart, bandCurrent, overlayBounds.value.topLeft, latestSongs, itemBounds),
+            )
+        },
+    )
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
-                is PlaylistDetailEvent.Message -> snackbarHostState.showSnackbar(event.text)
+                is PlaylistDetailEvent.Message -> pendingSnackbar = event.text
+                is PlaylistDetailEvent.SongAdded -> pendingFocusSongId = event.songId
                 PlaylistDetailEvent.PlaylistDeleted -> onBack()
             }
         }
+    }
+
+    // 新提示替换旧提示（不排队），并先关掉还在显示的旧条。
+    LaunchedEffect(pendingSnackbar) {
+        val text = pendingSnackbar
+        if (text.isEmpty()) return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(text)
+        if (pendingSnackbar == text) pendingSnackbar = ""
     }
 
     Scaffold(
@@ -438,6 +504,19 @@ fun PlaylistDetailScreen(
                             expanded = showMoreMenu,
                             onDismissRequest = { showMoreMenu = false },
                         ) {
+                            if (lastMove != null) {
+                                DropdownMenuItem(
+                                    text = { Text("撤销刚才的移动") },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        val before = lastMove?.beforeIds
+                                        if (viewModel.undoLastMove() && before != null) {
+                                            pendingOrderIds = before
+                                            view.announceForAccessibility("已撤销刚才的移动")
+                                        }
+                                    },
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("重命名歌单") },
                                 onClick = {
@@ -528,103 +607,124 @@ fun PlaylistDetailScreen(
                         )
                     }
 
-                    if (uiState.songs.isEmpty()) {
+                    if (displaySongs.isEmpty()) {
                         item {
                             EmptyState(
                                 icon = Icons.Outlined.MusicNote,
                                 title = "这个歌单还没有歌",
-                                description = "回到歌单列表点「导入」把 B 站收藏夹导进来，或者在下一阶段用「粘贴 BV 号」加单曲。",
+                                description = "点右上角「添加单曲」，粘贴 BV 号、AV 号或分享链接；也可以回到歌单列表用「导入」导入 B 站收藏夹。",
                             )
                         }
                     } else {
                         itemsIndexed(
-                            items = uiState.songs,
+                            items = displaySongs,
                             key = { _, song -> song.id },
                         ) { index, song ->
                             val isDragging = draggingSongId == song.id
+                            val isNewlyAdded = highlightSongId == song.id
+                            val isSelected = song.id in selectedSongIds
+                            DisposableEffect(song.id) {
+                                onDispose { itemBounds.remove(song.id) }
+                            }
+                            val rowShape = RoundedCornerShape(12.dp)
+                            val placeholderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                            val placeholderStroke = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                             SongRow(
                                 modifier = Modifier
                                     .onGloballyPositioned { itemBounds[song.id] = it.boundsInRoot() }
                                     .zIndex(if (isDragging) 1f else 0f)
-                                    .graphicsLayer {
+                                    .then(
                                         if (isDragging) {
-                                            translationY = dragOffsetY
-                                            scaleX = 1.02f
-                                            scaleY = 1.02f
+                                            Modifier
+                                        } else {
+                                            Modifier.animateItem(
+                                                fadeInSpec = tween(180),
+                                                placementSpec = tween(180, easing = FastOutSlowInEasing),
+                                                fadeOutSpec = tween(120),
+                                            )
+                                        },
+                                    )
+                                    .drawBehind {
+                                        if (isDragging) {
+                                            val corner = CornerRadius(12.dp.toPx())
+                                            drawRoundRect(color = placeholderColor, cornerRadius = corner)
+                                            drawRoundRect(
+                                                color = placeholderStroke,
+                                                cornerRadius = corner,
+                                                style = Stroke(width = 1.dp.toPx()),
+                                            )
                                         }
+                                    }
+                                    .graphicsLayer {
+                                        // graphicsLayer 的属性会沿用到下一次执行，这里每次都显式赋值；
+                                        // 否则松手后 translation/scale/shadow 可能残留。
+                                        val slotCenter = itemBounds[song.id]?.center?.y ?: dragPointerY
+                                        translationY = if (isDragging) dragPointerY - slotCenter else 0f
+                                        scaleX = if (isDragging) 1.03f else 1f
+                                        scaleY = if (isDragging) 1.03f else 1f
+                                        shadowElevation = if (isDragging) 6.dp.toPx() else 0f
+                                        shape = rowShape
+                                        clip = isDragging
                                     }
                                     .background(
                                         when {
-                                            isDragging -> MaterialTheme.colorScheme.surfaceVariant
-                                            draggingSongId != null && dragTargetIndex == index ->
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            isDragging -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                            isNewlyAdded -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                            selectionMode && isSelected ->
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
                                             else -> Color.Transparent
                                         },
+                                        shape = rowShape,
                                     ),
                                 dragHandleModifier = Modifier.pointerInput(song.id) {
-                                    // 长按手柄才进入拖动；拖动期间只跟手、不改数据，松手才落位。
-                                    // （旧实现每越过一行就 moveSong 并把偏移清零，行会瞬间跳位。）
+                                    // 长按把手才进入拖动；拖动期间只改显示顺序（preview），松手才写库。
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
-                                            dragStartIndex = latestSongs.indexOfFirst { it.id == song.id }
-                                            dragTargetIndex = dragStartIndex
+                                            dragTargetIndex = latestSongs.indexOfFirst { it.id == song.id }
+                                                .coerceAtLeast(0)
                                             draggingSongId = song.id
-                                            dragOffsetY = 0f
                                             dragPointerY = itemBounds[song.id]?.center?.y ?: 0f
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         },
                                         onDrag = { change, amount ->
                                             change.consume()
-                                            dragOffsetY += amount.y
-                                            val centerY =
-                                                (itemBounds[song.id]?.center?.y ?: 0f) + dragOffsetY
-                                            dragPointerY = centerY
-                                            val target = dropTargetIndex(song.id, centerY, latestSongs, itemBounds)
-                                            if (target != dragTargetIndex) {
-                                                dragTargetIndex = target
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            }
+                                            dragPointerY += amount.y
+                                            refreshDragTarget()
                                         },
                                         onDragEnd = {
-                                            val startIndex = dragStartIndex
                                             val targetIndex = dragTargetIndex
-                                            draggingSongId = null
-                                            dragOffsetY = 0f
-                                            dragStartIndex = -1
-                                            dragTargetIndex = -1
-                                            if (startIndex >= 0 && targetIndex >= 0 && targetIndex != startIndex) {
-                                                viewModel.moveSong(startIndex, targetIndex)
+                                            val fromIndex = latestSongs.indexOfFirst { it.id == song.id }
+                                            if (targetIndex >= 0 && fromIndex >= 0 && targetIndex != fromIndex) {
+                                                val ordered = previewDragSongs(latestSongs, song.id, targetIndex)
+                                                    .map { it.id }
+                                                pendingOrderIds = ordered
+                                                viewModel.moveSong(song.id, targetIndex)
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                scope.launch {
-                                                    val result = snackbarHostState.showSnackbar(
-                                                        message = "已移动「${song.title}」到第 ${targetIndex + 1} 位",
-                                                        actionLabel = "撤销",
-                                                        withDismissAction = true,
-                                                        duration = SnackbarDuration.Short,
-                                                    )
-                                                    if (result == SnackbarResult.ActionPerformed) {
-                                                        viewModel.moveSong(targetIndex, startIndex)
-                                                    }
-                                                }
+                                                view.announceForAccessibility(
+                                                    "已移动到第 ${targetIndex + 1} 首，共 ${latestSongs.size} 首",
+                                                )
                                             }
+                                            draggingSongId = null
+                                            dragTargetIndex = -1
+                                            dragPointerY = 0f
                                         },
                                         onDragCancel = {
                                             draggingSongId = null
-                                            dragOffsetY = 0f
-                                            dragStartIndex = -1
                                             dragTargetIndex = -1
+                                            dragPointerY = 0f
                                         },
                                     )
                                 },
                                 index = index + 1,
+                                totalCount = displaySongs.size,
                                 song = song,
                                 downloadInfo = viewModel.downloadStatusOf(song, downloadStates),
                                 selectionMode = selectionMode,
-                                selected = song.id in selectedSongIds,
+                                selected = isSelected,
                                 onClick = {
                                     if (selectionMode) {
                                         viewModel.toggleSelection(song.id)
-                                    } else if (viewModel.playAt(index)) {
+                                    } else if (viewModel.playAt(uiState.songs.indexOfFirst { it.id == song.id })) {
                                         onOpenPlayer()
                                     }
                                 },
@@ -638,8 +738,31 @@ fun PlaylistDetailScreen(
                                 onDownload = { downloadTarget = song },
                                 onRemoveDownload = { viewModel.removeDownload(song) },
                                 onRemove = { removeTarget = song },
+                                canMoveUp = index > 0,
+                                canMoveDown = index < displaySongs.lastIndex,
+                                onMoveUp = {
+                                    pendingOrderIds = previewDragSongs(latestSongs, song.id, index - 1).map { it.id }
+                                    viewModel.moveSongBy(song.id, -1)
+                                    view.announceForAccessibility("已上移到第 $index 首")
+                                },
+                                onMoveDown = {
+                                    pendingOrderIds = previewDragSongs(latestSongs, song.id, index + 1).map { it.id }
+                                    viewModel.moveSongBy(song.id, 1)
+                                    view.announceForAccessibility("已下移到第 ${index + 2} 首")
+                                },
+                                onUndoMove = if (lastMove?.songId == song.id) {
+                                    {
+                                        val before = lastMove?.beforeIds
+                                        if (viewModel.undoLastMove() && before != null) {
+                                            pendingOrderIds = before
+                                            view.announceForAccessibility("已撤销刚才的移动")
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
                             )
-                            if (index != uiState.songs.lastIndex) {
+                            if (index != displaySongs.lastIndex) {
                                 HorizontalDivider(
                                     modifier = Modifier.padding(start = 56.dp),
                                     color = MaterialTheme.colorScheme.outlineVariant,
@@ -666,17 +789,15 @@ fun PlaylistDetailScreen(
                                 onDrag = { change, _ ->
                                     change.consume()
                                     bandCurrent = change.position
-                                    val origin = overlayBounds.value.topLeft
-                                    val left = minOf(bandStart.x, bandCurrent.x) + origin.x
-                                    val top = minOf(bandStart.y, bandCurrent.y) + origin.y
-                                    val right = maxOf(bandStart.x, bandCurrent.x) + origin.x
-                                    val bottom = maxOf(bandStart.y, bandCurrent.y) + origin.y
-                                    val ids = latestSongs.filter { song ->
-                                        val rect = itemBounds[song.id] ?: return@filter false
-                                        rect.right >= left && rect.left <= right &&
-                                            rect.bottom >= top && rect.top <= bottom
-                                    }.map { it.id }
-                                    viewModel.setSelection(ids)
+                                    viewModel.setSelection(
+                                        bandSelectedIds(
+                                            bandStart,
+                                            bandCurrent,
+                                            overlayBounds.value.topLeft,
+                                            latestSongs,
+                                            itemBounds,
+                                        ),
+                                    )
                                 },
                                 onDragEnd = { bandActive = false },
                                 onDragCancel = { bandActive = false },
@@ -913,8 +1034,17 @@ private fun AddSongDialog(
                     minLines = 2,
                     maxLines = 4,
                     enabled = !state.submitting,
+                    isError = state.inlineMessage != null,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                state.inlineMessage?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
                 if (state.submitting) {
                     Text(
                         text = "正在读取视频信息…",
@@ -1010,33 +1140,23 @@ private fun PlaylistHeader(
     }
 }
 
-/**
- * 拖动落点：被拖行的视觉中心落在哪一行的矩形内，就移动到那一行。
- * 拖出列表上下边界时落到第一首 / 最后一首。
- */
-private fun dropTargetIndex(
-    songId: Long,
-    centerY: Float,
+/** 框选矩形（overlay 局部坐标）覆盖到的曲目 id；自动滚动后用同一计算刷新。 */
+private fun bandSelectedIds(
+    start: Offset,
+    current: Offset,
+    origin: Offset,
     songs: List<Song>,
     bounds: Map<Long, Rect>,
-): Int {
-    if (songs.isEmpty()) return -1
-    val start = songs.indexOfFirst { it.id == songId }
-    if (start < 0) return -1
-    var target = start
-    for ((index, s) in songs.withIndex()) {
-        if (s.id == songId) continue
-        val rect = bounds[s.id] ?: continue
-        if (centerY in rect.top..rect.bottom) {
-            target = index
-            break
-        }
-    }
-    val firstRect = bounds[songs.first().id]
-    val lastRect = bounds[songs.last().id]
-    if (firstRect != null && centerY < firstRect.top) target = 0
-    if (lastRect != null && centerY > lastRect.bottom) target = songs.lastIndex
-    return target
+): List<Long> {
+    val left = minOf(start.x, current.x) + origin.x
+    val top = minOf(start.y, current.y) + origin.y
+    val right = maxOf(start.x, current.x) + origin.x
+    val bottom = maxOf(start.y, current.y) + origin.y
+    return songs.filter { song ->
+        val rect = bounds[song.id] ?: return@filter false
+        rect.right >= left && rect.left <= right &&
+            rect.bottom >= top && rect.top <= bottom
+    }.map { it.id }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1045,6 +1165,7 @@ private fun SongRow(
     modifier: Modifier = Modifier,
     dragHandleModifier: Modifier = Modifier,
     index: Int,
+    totalCount: Int,
     song: Song,
     downloadInfo: DownloadInfo,
     selectionMode: Boolean,
@@ -1055,11 +1176,26 @@ private fun SongRow(
     onDownload: () -> Unit,
     onRemoveDownload: () -> Unit,
     onRemove: () -> Unit,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onUndoMove: (() -> Unit)?,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val rowSemantics = Modifier.semantics {
+        stateDescription = "第 $index 首，共 $totalCount 首"
+        customActions = listOfNotNull(
+            if (canMoveUp) CustomAccessibilityAction("上移一位") { onMoveUp(); true } else null,
+            if (canMoveDown) CustomAccessibilityAction("下移一位") { onMoveDown(); true } else null,
+            onUndoMove?.let { undo ->
+                CustomAccessibilityAction("撤销刚才的移动") { undo(); true }
+            },
+        )
+    }
 
     ListItem(
-        modifier = modifier.combinedClickable(
+        modifier = modifier.then(rowSemantics).combinedClickable(
             onClick = onClick,
             onLongClick = onLongClick,
         ),
@@ -1144,12 +1280,12 @@ private fun SongRow(
                 )
                 if (!selectionMode) {
                     Box(
-                        modifier = dragHandleModifier.size(32.dp),
+                        modifier = dragHandleModifier.size(48.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             Icons.Filled.DragHandle,
-                            contentDescription = "拖动排序",
+                            contentDescription = "拖动排序，第 $index 首",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp),
                         )
@@ -1168,6 +1304,31 @@ private fun SongRow(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                     ) {
+                        if (onUndoMove != null) {
+                            DropdownMenuItem(
+                                text = { Text("撤销刚才的移动") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onUndoMove()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("上移一位") },
+                            enabled = canMoveUp,
+                            onClick = {
+                                menuExpanded = false
+                                onMoveUp()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("下移一位") },
+                            enabled = canMoveDown,
+                            onClick = {
+                                menuExpanded = false
+                                onMoveDown()
+                            },
+                        )
                         if (downloadInfo.status == DownloadStatus.COMPLETED) {
                             DropdownMenuItem(
                                 leadingIcon = {

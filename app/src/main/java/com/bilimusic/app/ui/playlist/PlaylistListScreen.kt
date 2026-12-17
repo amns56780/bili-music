@@ -5,9 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -68,6 +68,7 @@ import com.bilimusic.app.ui.components.ConfirmDialog
 import com.bilimusic.app.ui.components.DuplicateNameDialog
 import com.bilimusic.app.ui.components.EmptyState
 import com.bilimusic.app.ui.components.LoadingState
+import com.bilimusic.app.ui.components.EdgeAutoScrollEffect
 import com.bilimusic.app.ui.components.TextInputDialog
 
 /**
@@ -141,19 +142,17 @@ fun PlaylistListScreen(
                         val haptic = LocalHapticFeedback.current
                         val gridBounds = remember { mutableStateOf(Rect(0f, 0f, 0f, 0f)) }
                         var dragPointer by remember { mutableStateOf(Offset.Zero) }
-                        // 拖到网格上下边缘时自动滚动
-                        LaunchedEffect(draggingId) {
-                            while (draggingId != null) {
-                                val top = gridBounds.value.top
-                                val bottom = gridBounds.value.bottom
-                                val margin = 140f
-                                when {
-                                    dragPointer.y in 0f..(top + margin) -> gridState.scrollBy(-14f)
-                                    dragPointer.y >= bottom - margin -> gridState.scrollBy(14f)
-                                }
-                                withFrameNanos { }
-                            }
-                        }
+                        // 拖到网格上下边缘时复用详情页同样的变速滚动；
+                        // 滚动消费多少，dragDelta 才反向补多少，卡片不会和手指分离。
+                        EdgeAutoScrollEffect(
+                            active = draggingId != null,
+                            pointerY = { dragPointer.y },
+                            viewport = { gridBounds.value },
+                            scroll = { delta -> gridState.scrollBy(delta) },
+                            onScrollConsumed = { consumed ->
+                                dragDelta -= Offset(0f, consumed)
+                            },
+                        )
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Adaptive(minSize = 160.dp),
@@ -165,6 +164,9 @@ fun PlaylistListScreen(
                                 .onGloballyPositioned { gridBounds.value = it.boundsInRoot() },
                         ) {
                             items(state.playlists, key = { it.id }) { playlist ->
+                                DisposableEffect(playlist.id) {
+                                    onDispose { itemBounds.remove(playlist.id) }
+                                }
                                 PlaylistCard(
                                     playlist = playlist,
                                     modifier = Modifier

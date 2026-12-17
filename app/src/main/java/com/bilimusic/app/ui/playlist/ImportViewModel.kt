@@ -242,8 +242,8 @@ class ImportViewModel @Inject constructor(
                         }
 
                         is ImportProgress.Finished -> {
+                            // ReportPanel 会用 lastReport 展示成功/跳过/失败明细，不再另弹一条 Snackbar。
                             _uiState.update { it.copy(lastReport = progress.report) }
-                            _messages.send("导入完成：${progress.report.summary}")
                         }
 
                         is ImportProgress.Failed -> {

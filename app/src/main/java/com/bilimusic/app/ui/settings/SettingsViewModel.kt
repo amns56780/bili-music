@@ -97,7 +97,6 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             playbackPrefs.setAudioQuality(option.name)
             _uiState.value = _uiState.value.copy(qualityDialogOpen = false)
-            _messages.send("音质已切换为「${option.settingLabel}」，当前歌曲不中断，从下一首开始生效")
         }
     }
 
@@ -110,13 +109,6 @@ class SettingsViewModel @Inject constructor(
     fun setKeepPlayingWithOtherApps(keep: Boolean) {
         viewModelScope.launch {
             playbackPrefs.setKeepPlayingWithOtherApps(keep)
-            _messages.send(
-                if (keep) {
-                    "已开启：抖音/微信等前台软件出声时，本 App 继续播放"
-                } else {
-                    "已关闭：其他 App 开始放声音时，本 App 会自动暂停"
-                },
-            )
         }
     }
 
@@ -143,7 +135,6 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             playbackPrefs.setCacheLimitBytes(bytes)
             _uiState.value = _uiState.value.copy(limitDialogOpen = false)
-            _messages.send("缓存上限已设为 ${formatBytes(bytes)}（重启 App 后生效）")
         }
     }
 
@@ -151,7 +142,6 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             downloadRepository.removeDownload(cacheKey)
             refreshCacheUsage()
-            _messages.send("已删除缓存：$title")
         }
     }
 
@@ -159,14 +149,12 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             downloadRepository.clearAll()
             refreshCacheUsage()
-            _messages.send("已清空全部缓存")
         }
     }
 
     fun logout() {
         viewModelScope.launch {
             authRepository.logout()
-            _messages.send("已退出登录")
         }
     }
 

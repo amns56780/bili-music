@@ -67,14 +67,6 @@ fun LoginScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(viewModel) {
-        viewModel.events.collect { event ->
-            when (event) {
-                is LoginEvent.LoggedIn -> snackbarHostState.showSnackbar("登录成功，欢迎 ${event.name}")
-            }
-        }
-    }
-
     LaunchedEffect(uiState.message) {
         val message = uiState.message
         if (message != null) {
