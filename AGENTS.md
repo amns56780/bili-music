@@ -1,7 +1,7 @@
 # source/ · Kotlin 仓库（安卓 + 旧桌面） · Agent 入口
 
 - 长期总纲（整个项目）：`docs/PROJECT-MASTER.md`
-- 安卓版：`app/`（versionCode/versionName 在 `app/build.gradle.kts`，当前 1.3.0 / 13）
+- 安卓版：`app/`（versionCode/versionName 在 `app/build.gradle.kts`，当前 1.3.1 / 14）
 - 旧 Kotlin 桌面版：`desktop/`（packageVersion 1.2.1，仅参考）
 - 构建安卓：`./gradlew.bat assembleRelease` → `app/build/outputs/apk/release/app-release.apk`
 - **本地 main 与 origin/main 已分叉**（ahead 91 / behind 91）：不要 force push、不要合并。
