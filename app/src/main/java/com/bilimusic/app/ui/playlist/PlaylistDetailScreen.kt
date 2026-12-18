@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.PlaylistRemove
 import androidx.compose.material.icons.outlined.Shuffle
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -76,6 +77,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -336,6 +338,7 @@ fun PlaylistDetailScreen(
     var downloadTarget by remember { mutableStateOf<Song?>(null) }
     var confirmDownloadAll by remember { mutableStateOf(false) }
     var showCoverPicker by remember { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     // ---- 曲目拖动排序 / 框选 ----
     val listState = rememberLazyListState()
@@ -354,19 +357,32 @@ fun PlaylistDetailScreen(
     var bandCurrent by remember { mutableStateOf(Offset.Zero) }
     val overlayBounds = remember { mutableStateOf(Rect(0f, 0f, 0f, 0f)) }
     val latestSongs by rememberUpdatedState(uiState.songs)
+    // 搜索只在 UI 层过滤；playAt / moveSong 仍用 uiState.songs 的完整索引。
+    val visibleSongs = remember(uiState.songs, searchQuery) {
+        filterSongsByQuery(uiState.songs, searchQuery)
+    }
+    val searching = searchQuery.isNotBlank()
+    val latestVisibleSongs by rememberUpdatedState(visibleSongs)
+    val visibleIds = remember(visibleSongs) { visibleSongs.map { it.id }.toSet() }
+    val leadingItemCount = if (uiState.songs.isNotEmpty()) 2 else 1
     val view = LocalView.current
 
-    val previewSongs = remember(uiState.songs, draggingSongId, dragTargetIndex) {
-        previewDragSongs(uiState.songs, draggingSongId, dragTargetIndex)
+    val previewSongs = remember(visibleSongs, draggingSongId, dragTargetIndex) {
+        previewDragSongs(visibleSongs, draggingSongId, dragTargetIndex)
     }
     val pendingSongs = remember(uiState.songs, pendingOrderIds) {
         orderSongsByPendingIds(uiState.songs, pendingOrderIds)
     }
-    val displaySongs = if (draggingSongId != null) previewSongs else pendingSongs
+    val visiblePendingSongs = remember(pendingSongs, searchQuery) {
+        filterSongsByQuery(pendingSongs, searchQuery)
+    }
+    val displaySongs = if (draggingSongId != null) previewSongs
+        else if (searching) visiblePendingSongs
+        else pendingSongs
 
     fun refreshDragTarget() {
         val id = draggingSongId ?: return
-        val preview = previewDragSongs(latestSongs, id, dragTargetIndex)
+        val preview = previewDragSongs(latestVisibleSongs, id, dragTargetIndex)
         val target = dragTargetIndexFor(preview, id, dragPointerY, itemBounds, dragTargetIndex)
         if (target in preview.indices && target != dragTargetIndex) {
             dragTargetIndex = target
@@ -390,7 +406,7 @@ fun PlaylistDetailScreen(
         val index = displaySongs.indexOfFirst { it.id == id }
         if (index < 0) return@LaunchedEffect
         pendingFocusSongId = null
-        listState.animateScrollToItem(index + 1)
+        listState.animateScrollToItem(index + leadingItemCount)
         highlightSongId = id
     }
     LaunchedEffect(highlightSongId) {
@@ -422,7 +438,7 @@ fun PlaylistDetailScreen(
         scroll = { delta -> listState.scrollBy(delta) },
         onScrollConsumed = {
             viewModel.setSelection(
-                bandSelectedIds(bandStart, bandCurrent, overlayBounds.value.topLeft, latestSongs, itemBounds),
+                bandSelectedIds(bandStart, bandCurrent, overlayBounds.value.topLeft, latestVisibleSongs, itemBounds),
             )
         },
     )
@@ -458,8 +474,8 @@ fun PlaylistDetailScreen(
                         }
                     },
                     actions = {
-                        TextButton(onClick = viewModel::selectAllSongs) { Text("全选") }
-                        TextButton(onClick = viewModel::invertSelection) { Text("反选") }
+                        TextButton(onClick = { viewModel.selectAllSongs(visibleIds) }) { Text("全选") }
+                        TextButton(onClick = { viewModel.invertSelection(visibleIds) }) { Text("反选") }
                         TextButton(onClick = { boxSelecting = !boxSelecting }) {
                             Text(if (boxSelecting) "完成框选" else "框选")
                         }
@@ -607,13 +623,32 @@ fun PlaylistDetailScreen(
                         )
                     }
 
+                    if (uiState.songs.isNotEmpty()) {
+                        item(key = "playlist_search") {
+                            PlaylistSearchField(
+                                query = searchQuery,
+                                matched = visibleSongs.size,
+                                total = uiState.songs.size,
+                                onQueryChange = { searchQuery = it },
+                            )
+                        }
+                    }
+
                     if (displaySongs.isEmpty()) {
                         item {
-                            EmptyState(
-                                icon = Icons.Outlined.MusicNote,
-                                title = "这个歌单还没有歌",
-                                description = "点右上角「添加单曲」，粘贴 BV 号、AV 号或分享链接；也可以回到歌单列表用「导入」导入 B 站收藏夹。",
-                            )
+                            if (searching && uiState.songs.isNotEmpty()) {
+                                EmptyState(
+                                    icon = Icons.Outlined.Search,
+                                    title = "没有找到匹配的单曲",
+                                    description = "换个关键词，或点搜索框右侧的 × 清空搜索。",
+                                )
+                            } else {
+                                EmptyState(
+                                    icon = Icons.Outlined.MusicNote,
+                                    title = "这个歌单还没有歌",
+                                    description = "点右上角「添加单曲」，粘贴 BV 号、AV 号或分享链接；也可以回到歌单列表用「导入」导入 B 站收藏夹。",
+                                )
+                            }
                         }
                     } else {
                         itemsIndexed(
@@ -680,7 +715,7 @@ fun PlaylistDetailScreen(
                                     // 长按把手才进入拖动；拖动期间只改显示顺序（preview），松手才写库。
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
-                                            dragTargetIndex = latestSongs.indexOfFirst { it.id == song.id }
+                                            dragTargetIndex = latestVisibleSongs.indexOfFirst { it.id == song.id }
                                                 .coerceAtLeast(0)
                                             draggingSongId = song.id
                                             dragPointerY = itemBounds[song.id]?.center?.y ?: 0f
@@ -693,16 +728,23 @@ fun PlaylistDetailScreen(
                                         },
                                         onDragEnd = {
                                             val targetIndex = dragTargetIndex
-                                            val fromIndex = latestSongs.indexOfFirst { it.id == song.id }
-                                            if (targetIndex >= 0 && fromIndex >= 0 && targetIndex != fromIndex) {
-                                                val ordered = previewDragSongs(latestSongs, song.id, targetIndex)
-                                                    .map { it.id }
-                                                pendingOrderIds = ordered
-                                                viewModel.moveSong(song.id, targetIndex)
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                view.announceForAccessibility(
-                                                    "已移动到第 ${targetIndex + 1} 首，共 ${latestSongs.size} 首",
+                                            val allSongs = latestSongs
+                                            val visibleNow = latestVisibleSongs
+                                            val fromVisibleIndex = visibleNow.indexOfFirst { it.id == song.id }
+                                            if (targetIndex >= 0 && fromVisibleIndex >= 0 && targetIndex != fromVisibleIndex) {
+                                                // 过滤列表的下标要映射回完整歌单，再写库并做乐观顺序。
+                                                val fullTarget = fullMoveIndexForFilteredDrag(
+                                                    allSongs, visibleNow, song.id, targetIndex,
                                                 )
+                                                if (fullTarget != null) {
+                                                    pendingOrderIds = previewDragSongs(allSongs, song.id, fullTarget)
+                                                        .map { it.id }
+                                                    viewModel.moveSong(song.id, fullTarget)
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    view.announceForAccessibility(
+                                                        "已移动到第 ${targetIndex + 1} 首，共 ${visibleNow.size} 首",
+                                                    )
+                                                }
                                             }
                                             draggingSongId = null
                                             dragTargetIndex = -1
@@ -741,14 +783,28 @@ fun PlaylistDetailScreen(
                                 canMoveUp = index > 0,
                                 canMoveDown = index < displaySongs.lastIndex,
                                 onMoveUp = {
-                                    pendingOrderIds = previewDragSongs(latestSongs, song.id, index - 1).map { it.id }
-                                    viewModel.moveSongBy(song.id, -1)
-                                    view.announceForAccessibility("已上移到第 $index 首")
+                                    val targetVisible = index - 1
+                                    val fullTarget = fullMoveIndexForFilteredDrag(
+                                        latestSongs, latestVisibleSongs, song.id, targetVisible,
+                                    )
+                                    if (fullTarget != null) {
+                                        pendingOrderIds = previewDragSongs(latestSongs, song.id, fullTarget)
+                                            .map { it.id }
+                                        viewModel.moveSong(song.id, fullTarget)
+                                        view.announceForAccessibility("已上移到第 ${targetVisible + 1} 首")
+                                    }
                                 },
                                 onMoveDown = {
-                                    pendingOrderIds = previewDragSongs(latestSongs, song.id, index + 1).map { it.id }
-                                    viewModel.moveSongBy(song.id, 1)
-                                    view.announceForAccessibility("已下移到第 ${index + 2} 首")
+                                    val targetVisible = index + 1
+                                    val fullTarget = fullMoveIndexForFilteredDrag(
+                                        latestSongs, latestVisibleSongs, song.id, targetVisible,
+                                    )
+                                    if (fullTarget != null) {
+                                        pendingOrderIds = previewDragSongs(latestSongs, song.id, fullTarget)
+                                            .map { it.id }
+                                        viewModel.moveSong(song.id, fullTarget)
+                                        view.announceForAccessibility("已下移到第 ${targetVisible + 1} 首")
+                                    }
                                 },
                                 onUndoMove = if (lastMove?.songId == song.id) {
                                     {
@@ -794,7 +850,7 @@ fun PlaylistDetailScreen(
                                             bandStart,
                                             bandCurrent,
                                             overlayBounds.value.topLeft,
-                                            latestSongs,
+                                            latestVisibleSongs,
                                             itemBounds,
                                         ),
                                     )
@@ -1064,6 +1120,47 @@ private fun AddSongDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         },
     )
+}
+
+@Composable
+private fun PlaylistSearchField(
+    query: String,
+    matched: Int,
+    total: Int,
+    onQueryChange: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            placeholder = { Text("搜索歌单内歌曲 / UP 主") },
+            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+            trailingIcon = if (query.isNotEmpty()) {
+                {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(Icons.Filled.Close, contentDescription = "清空搜索")
+                    }
+                }
+            } else {
+                null
+            },
+        )
+        if (query.isNotBlank()) {
+            Text(
+                text = if (matched > 0) "匹配 $matched / $total 首" else "没有找到匹配的单曲",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+            )
+        }
+    }
 }
 
 @Composable

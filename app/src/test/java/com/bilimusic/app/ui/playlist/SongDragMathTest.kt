@@ -69,4 +69,35 @@ class SongDragMathTest {
         assertSame(one, previewDragSongs(one, 1L, 0))
         assertTrue(ids(one) == listOf(1L))
     }
+
+    @Test fun 歌单内搜索匹配标题或UP主且忽略英文大小写() {
+        val list = listOf(
+            song(1).copy(title = "Hello World", upperName = "Alice"),
+            song(2).copy(title = "稻香", upperName = "周杰伦"),
+            song(3).copy(title = "夜曲", upperName = "周杰伦"),
+        )
+        assertEquals(listOf(1L), ids(filterSongsByQuery(list, "hello")))
+        assertEquals(listOf(2L, 3L), ids(filterSongsByQuery(list, "周杰伦")))
+        assertEquals(listOf(1L), ids(filterSongsByQuery(list, " ALICE ")))
+        assertSame(list, filterSongsByQuery(list, "   "))
+        assertTrue(filterSongsByQuery(list, "不存在").isEmpty())
+    }
+
+    @Test fun 过滤后拖动映射回完整歌单的目标位置() {
+        val all = listOf(song(1), song(2), song(3), song(4))
+        val visible = listOf(all[0], all[2])  // 1、3
+        val to2 = fullMoveIndexForFilteredDrag(all, visible, 1L, 1)
+        assertEquals(2, to2)
+        assertEquals(listOf(2L, 3L, 1L, 4L), ids(previewDragSongs(all, 1L, to2!!)))
+        val to0 = fullMoveIndexForFilteredDrag(all, visible, 3L, 0)
+        assertEquals(0, to0)
+        assertEquals(listOf(3L, 1L, 2L, 4L), ids(previewDragSongs(all, 3L, to0!!)))
+        // 拖到过滤结果末尾：落到上一个可见项之后，不能越过隐藏的 4 到全表最末
+        val visible23 = listOf(all[1], all[2])
+        val toEnd = fullMoveIndexForFilteredDrag(all, visible23, 2L, 1)
+        assertEquals(2, toEnd)
+        assertEquals(listOf(1L, 3L, 2L, 4L), ids(previewDragSongs(all, 2L, toEnd!!)))
+        // 原位/原位之后 = 无变化
+        assertEquals(null, fullMoveIndexForFilteredDrag(all, visible, 1L, 0))
+    }
 }

@@ -69,3 +69,41 @@ internal fun dragTargetIndexFor(
     }
     return nearestIndex
 }
+
+/** 歌单内搜索：标题 / UP 主子串匹配，去首尾空格，英文忽略大小写；空查询返回原列表对象。 */
+internal fun filterSongsByQuery(songs: List<Song>, query: String): List<Song> {
+    val needle = query.trim()
+    if (needle.isEmpty()) return songs
+    return songs.filter { song ->
+        song.title.contains(needle, ignoreCase = true) || song.upperName.contains(needle, ignoreCase = true)
+    }
+}
+
+/**
+ * 搜索过滤后的拖动：[visibleTargetIndex] 是松手后曲目在可见列表中的最终下标。
+ * 返回 ViewModel.moveSong 需要的完整歌单下标；找不到、原位或没变化返回 null。
+ * 可见列表最后一位没有后继锚点时，插到上一个可见项之后，不能跑到整张歌单末尾。
+ */
+internal fun fullMoveIndexForFilteredDrag(
+    allSongs: List<Song>,
+    visibleSongs: List<Song>,
+    draggingId: Long,
+    visibleTargetIndex: Int,
+): Int? {
+    val from = allSongs.indexOfFirst { it.id == draggingId }
+    val fromVisible = visibleSongs.indexOfFirst { it.id == draggingId }
+    if (from < 0 || fromVisible < 0) return null
+    val target = visibleTargetIndex.coerceIn(0, visibleSongs.lastIndex)
+    if (target == fromVisible) return null
+    val preview = previewDragSongs(visibleSongs, draggingId, target)
+    val anchorAfter = preview.getOrNull(target + 1)?.id
+    val anchorBefore = preview.getOrNull(target - 1)?.id
+    val without = allSongs.toMutableList().apply { removeAt(from) }
+    val insertAt = when {
+        anchorAfter != null -> without.indexOfFirst { it.id == anchorAfter }
+        anchorBefore != null -> without.indexOfFirst { it.id == anchorBefore }.let { if (it < 0) -1 else it + 1 }
+        else -> without.size
+    }
+    if (insertAt !in 0..without.size || insertAt == from) return null
+    return insertAt
+}

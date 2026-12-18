@@ -155,13 +155,18 @@ class PlaylistDetailViewModel @Inject constructor(
         _selectedSongIds.value = if (songId in current) current - songId else current + songId
     }
 
-    fun selectAllSongs() {
-        _selectedSongIds.value = uiState.value.songs.map { it.id }.toSet()
+    /** 全选当前可见结果（默认 = 完整歌单；搜索时 Screen 会传过滤后的 id）。 */
+    fun selectAllSongs(visibleIds: Set<Long> = uiState.value.songs.map { it.id }.toSet()) {
+        _selectedSongIds.value = visibleIds
     }
 
-    fun invertSelection() {
-        val all = uiState.value.songs.map { it.id }.toSet()
-        _selectedSongIds.value = all - _selectedSongIds.value
+    /** 反选当前可见结果；不可见的已选 id 保持不动。 */
+    fun invertSelection(visibleIds: Set<Long> = uiState.value.songs.map { it.id }.toSet()) {
+        val next = _selectedSongIds.value.toMutableSet()
+        for (id in visibleIds) {
+            if (!next.remove(id)) next.add(id)
+        }
+        _selectedSongIds.value = next
     }
 
     fun exitSelection() {
