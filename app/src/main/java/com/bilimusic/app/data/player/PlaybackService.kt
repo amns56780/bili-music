@@ -73,6 +73,8 @@ class PlaybackService : MediaSessionService() {
     private var pausedByRecording = false
     private var resumeAfterRecording = false
     private var ignoringRecordingPause = false
+    private var mutedForRecording = false
+    private var volumeBeforeRecording = 1f
 
     /** 跟着服务生命周期走的协程作用域，用于监听设置里的音频焦点开关 */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -217,26 +219,41 @@ class PlaybackService : MediaSessionService() {
                 pausedByRecording = true
                 resumeAfterRecording = true
                 pauseForRecording()
-                Log.i(TAG, "检测到麦克风被占用（${configs.size} 路录音），自动暂停")
+                Log.i(TAG, "检测到麦克风被占用（${configs.size} 路录音），立即静音并自动暂停")
             }
-        } else if (pausedByRecording) {
-            val resume = resumeAfterRecording
-            pausedByRecording = false
-            resumeAfterRecording = false
-            if (resume && !player.playWhenReady) {
-                player.play()
-                Log.i(TAG, "麦克风已释放，恢复播放")
+        } else {
+            restoreRecordingVolume()
+            if (pausedByRecording) {
+                val resume = resumeAfterRecording
+                pausedByRecording = false
+                resumeAfterRecording = false
+                if (resume && !player.playWhenReady) {
+                    player.play()
+                    Log.i(TAG, "麦克风已释放，恢复播放")
+                }
             }
         }
     }
 
     private fun pauseForRecording() {
         if (!player.playWhenReady) return
+        // 先静音再 pause：pause 要经过播放线程和 AudioTrack，先静音可把这段尾音压到最短。
+        if (!mutedForRecording) {
+            volumeBeforeRecording = player.volume
+            mutedForRecording = true
+            player.volume = 0f
+        }
         ignoringRecordingPause = true
         runCatching { player.pause() }.onFailure {
             ignoringRecordingPause = false
             Log.w(TAG, "麦克风占用时暂停失败", it)
         }
+    }
+
+    private fun restoreRecordingVolume() {
+        if (!mutedForRecording) return
+        mutedForRecording = false
+        player.volume = volumeBeforeRecording
     }
 
     /** 定时状态变化 / 每秒倒计时时刷新通知栏 */
