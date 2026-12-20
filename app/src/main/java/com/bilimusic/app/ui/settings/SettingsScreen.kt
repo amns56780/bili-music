@@ -149,6 +149,7 @@ fun SettingsScreen(
                             checked = uiState.keepPlayingWithOtherApps,
                             onCheckedChange = viewModel::setKeepPlayingWithOtherApps,
                         )
+                        SystemMultiAudioWarning(show = !uiState.keepPlayingWithOtherApps)
                     }
                 }
             }
@@ -261,7 +262,9 @@ fun SettingsScreen(
                 "3. 不申请音频焦点的副作用：个别机型上系统音量面板可能不把本 App 识别为" +
                 "「活跃媒体会话」。这属于预期取舍，不是 Bug。\n\n" +
                 "4. 麦克风占用检测依赖系统 AudioRecordingCallback（Android 7.0+），个别 ROM 可能漏报。\n\n" +
-                "5. B 站取流地址只有 120 分钟有效期，过期会自动重新取流；接口为非官方接口，可能随时变更。",
+                "5. 一加 / OPPO ColorOS 若在「设置 → 声音与振动 → 更多设置」开启「多应用同时输出音频」，" +
+                "系统会拦截音频焦点丢失通知，使「与其他 App 同时播放」开关无法让其他媒体暂停；关闭该系统开关即可恢复。\n\n" +
+                "6. B 站取流地址只有 120 分钟有效期，过期会自动重新取流；接口为非官方接口，可能随时变更。",
             onDismiss = { showKnownLimits = false },
         )
     }
@@ -733,6 +736,60 @@ private fun openBatteryOptimizationSettings(context: Context) {
     val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
     runCatching { context.startActivity(direct) }
         .onFailure { runCatching { context.startActivity(fallback) } }
+}
+
+/**
+ * ColorOS 的「多应用同时输出音频」会让系统不派发音频焦点丢失事件，覆盖本 App 的焦点开关。
+ * 该设置只存在于 ColorOS/OnePlus 等机型，读取不到时返回 false。
+ */
+@Composable
+private fun SystemMultiAudioWarning(show: Boolean) {
+    if (!show) return
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var systemMultiAudio by remember { mutableStateOf(isSystemMultiAudioEnabled(context)) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                systemMultiAudio = isSystemMultiAudioEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    if (!systemMultiAudio) return
+
+    ListItem(
+        headlineContent = { Text("系统「多应用同时输出音频」已开启") },
+        supportingContent = {
+            Text(
+                text = "它会拦截音频焦点丢失，使本开关无法让其他 App 暂停。请到 系统设置 → 声音与振动 → 更多设置 关闭「多应用同时输出音频」。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        leadingContent = {
+            Icon(
+                imageVector = Icons.Outlined.WarningAmber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+            )
+        },
+        trailingContent = {
+            TextButton(onClick = { openSoundSettings(context) }) { Text("去设置") }
+        },
+    )
+}
+
+private fun isSystemMultiAudioEnabled(context: Context): Boolean =
+    runCatching { Settings.System.getInt(context.contentResolver, "multi_sounds_play", 0) == 1 }
+        .getOrDefault(false)
+
+private fun openSoundSettings(context: Context) {
+    runCatching { context.startActivity(Intent(Settings.ACTION_SOUND_SETTINGS)) }
+        .onFailure { runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } }
 }
 
 private fun hasNotificationPermission(context: Context): Boolean {
