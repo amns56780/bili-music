@@ -121,4 +121,5 @@ app/src/main/java/com/bilimusic/app/
 - 不做登录态之外的账号体系、不做云同步
 - 不申请音频焦点是**默认设计**（要跟其他 App 同时出声）；它现在是设置页「与其他 App 同时播放」开关的默认值，
   不是硬编码行为——改这个开关时别把默认值改掉，也别在服务里自己调 AudioManager.requestAudioFocus()（会跟 ExoPlayer 内部冲突）
+- 但蓝牙/有线耳机断开、麦克风被别的 App 占用时必须自动暂停（前者 ExoPlayer `setHandleAudioBecomingNoisy(true)`，后者 `AudioRecordingCallback`），不受「与其他 App 同时播放」开关影响
 - 不内置任何音源代理服务；只直连 B 站公开接口

@@ -132,7 +132,7 @@ Media3 播放内核 + 通知栏/锁屏/蓝牙线控 · **默认不申请音频�
 - **音频数据源**：`OkHttpDataSource`（复用同一个 OkHttpClient，自带 Referer/UA，防 403）→ 虚拟 URI 解析 → 403 失效重取
 - **ExoPlayer 关键配置**（任务书 FR-6）：默认 `setAudioAttributes(attrs, handleAudioFocus = false)` 不接管音频焦点
   （设置页「与其他 App 同时播放」可关掉，关掉后改为 `handleAudioFocus = true`，别的 App 出声时自动暂停）、
-  `setHandleAudioBecomingNoisy(false)` 拔耳机不暂停、`setWakeMode(C.WAKE_MODE_NETWORK)` 息屏不断流、seek 步长 10 秒
+  `setHandleAudioBecomingNoisy(true)` 蓝牙/耳机断连自动暂停；`AudioRecordingCallback` 监听麦克风占用并暂停，释放后恢复；`setWakeMode(C.WAKE_MODE_NETWORK)` 息屏不断流、seek 步长 10 秒
 - **播放页**：封面、标题、UP主、**「第 X 首 / 共 N 首」大字常驻**、可拖动进度条、当前/总时长、
   上一首/播放暂停/下一首、播放模式按钮（顺序 → 列表循环 → 单曲循环 → 随机）、当前音质标签；
   横屏/平板自动变左右分栏
@@ -401,7 +401,7 @@ app/src/main/java/com/bilimusic/app/
 1. **来电、系统闹钟、语音助手占用音频通道属于系统/硬件层抢占，无法完全避免被静音。**
 2. **部分国产 ROM（MIUI / ColorOS / HarmonyOS 等）有自己的后台播放管控**，可能强制暂停或压低后台音量。App 内提供「引导关闭电池优化」的设置项（Phase 5）。
 3. **不申请音频焦点的副作用**：个别机型上系统音量面板可能不把本 App 识别为「活跃媒体会话」。这属于预期取舍，不是 Bug。
-4. 同理，**拔耳机不会自动暂停**（`setHandleAudioBecomingNoisy(false)`）。
+4. **蓝牙/有线耳机断开时自动暂停**（`setHandleAudioBecomingNoisy(true)`）；**别的 App 占用麦克风时自动暂停**，麦克风释放后若占用前在播则自动恢复。两条都不受「同时播放」开关影响；Android 7.0+ 用 `AudioRecordingCallback` 检测。
 
 ### 其他限制
 

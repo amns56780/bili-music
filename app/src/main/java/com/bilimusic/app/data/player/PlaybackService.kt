@@ -2,6 +2,10 @@ package com.bilimusic.app.data.player
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -33,7 +37,9 @@ import kotlin.random.Random
  *   `handleAudioFocus = true`，别的 App 开始放声音时由 AudioFocusManager 自动暂停本 App。
  *   **绝对不要**自己调用 AudioManager.requestAudioFocus()：焦点必须交给 ExoPlayer 统一管理，
  *   否则会和它内部的 AudioFocusManager 打架（重复申请/无法正确释放）。
- * ★ `setHandleAudioBecomingNoisy(false)`：拔耳机也不暂停（刻意设置）。
+ * ★ `setHandleAudioBecomingNoisy(true)`：蓝牙 / 有线耳机断开时自动暂停（系统 noisy 广播）。
+ * ★ 麦克风占用：AudioManager.AudioRecordingCallback 监听活跃录音配置，占用时暂停；
+ *   释放后若占用前正在播放则恢复。两条保护都不受「同时播放」开关影响。
  * ★ `setWakeMode(C.WAKE_MODE_NETWORK)`：息屏后仍能持续缓冲，防止后台断流。
  *
  * MediaSession 与音频焦点是两套独立机制，不申请焦点不影响通知栏/锁屏/线控。
@@ -61,6 +67,13 @@ class PlaybackService : MediaSessionService() {
     /** 当前是否把音频焦点交给 ExoPlayer 管理（true = 申请焦点、别的 App 出声时自动暂停） */
     private var handleAudioFocus = false
 
+    private var audioManager: AudioManager? = null
+    private var recordingCallback: AudioManager.AudioRecordingCallback? = null
+    private var recordingActive = false
+    private var pausedByRecording = false
+    private var resumeAfterRecording = false
+    private var ignoringRecordingPause = false
+
     /** 跟着服务生命周期走的协程作用域，用于监听设置里的音频焦点开关 */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -81,7 +94,7 @@ class PlaybackService : MediaSessionService() {
         // 如果用户改过开关，下面 collect 的第一帧会立刻把模式切过去（setAudioAttributes 会重新评估焦点）。
         player = ExoPlayer.Builder(this)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
-            .setHandleAudioBecomingNoisy(false)
+            .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
@@ -104,6 +117,25 @@ class PlaybackService : MediaSessionService() {
                     if (count > 0 && shuffleOrderLength != count) {
                         shuffleOrderLength = count
                         player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(count, shuffleSeed))
+                    }
+                }
+            },
+        )
+        // 麦克风占用期间，如果用户又点了播放（通知栏/锁屏/耳机键），仍然把播放器按回暂停。
+        // 占用结束且占用前本来在播时，才自动恢复。
+        player.addListener(
+            object : Player.Listener {
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (!recordingActive) return
+                    if (playWhenReady) {
+                        pausedByRecording = true
+                        resumeAfterRecording = true
+                        pauseForRecording()
+                    } else if (ignoringRecordingPause) {
+                        ignoringRecordingPause = false
+                    } else if (pausedByRecording) {
+                        // 用户自己按了暂停：不再替用户在麦克风释放后恢复。
+                        resumeAfterRecording = false
                     }
                 }
             },
@@ -138,6 +170,8 @@ class PlaybackService : MediaSessionService() {
                 applyAudioFocusMode(keep)
             }
         }
+
+        startRecordingMonitor()
     }
 
     /**
@@ -153,6 +187,56 @@ class PlaybackService : MediaSessionService() {
         Log.i(TAG, "音频焦点模式切换：handleAudioFocus=" + handleFocus)
         runCatching { player.setAudioAttributes(audioAttributes, handleFocus) }
             .onFailure { Log.w(TAG, "切换音频焦点失败", it) }
+    }
+
+    private fun startRecordingMonitor() {
+        if (recordingCallback != null) return
+        val manager = getSystemService(AudioManager::class.java) ?: return
+        val callback = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+                onRecordingConfigsChanged(configs)
+            }
+        }
+        runCatching {
+            manager.registerAudioRecordingCallback(callback, Handler(Looper.getMainLooper()))
+            audioManager = manager
+            recordingCallback = callback
+        }.onSuccess {
+            Log.i(TAG, "麦克风占用监听已注册")
+        }.onFailure {
+            Log.w(TAG, "注册 AudioRecordingCallback 失败", it)
+        }
+    }
+
+    private fun onRecordingConfigsChanged(configs: List<AudioRecordingConfiguration>?) {
+        val active = !configs.isNullOrEmpty()
+        if (active == recordingActive) return
+        recordingActive = active
+        if (active) {
+            if (player.playWhenReady) {
+                pausedByRecording = true
+                resumeAfterRecording = true
+                pauseForRecording()
+                Log.i(TAG, "检测到麦克风被占用（${configs.size} 路录音），自动暂停")
+            }
+        } else if (pausedByRecording) {
+            val resume = resumeAfterRecording
+            pausedByRecording = false
+            resumeAfterRecording = false
+            if (resume && !player.playWhenReady) {
+                player.play()
+                Log.i(TAG, "麦克风已释放，恢复播放")
+            }
+        }
+    }
+
+    private fun pauseForRecording() {
+        if (!player.playWhenReady) return
+        ignoringRecordingPause = true
+        runCatching { player.pause() }.onFailure {
+            ignoringRecordingPause = false
+            Log.w(TAG, "麦克风占用时暂停失败", it)
+        }
     }
 
     /** 定时状态变化 / 每秒倒计时时刷新通知栏 */
@@ -176,6 +260,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        recordingCallback?.let { cb -> runCatching { audioManager?.unregisterAudioRecordingCallback(cb) } }
+        recordingCallback = null
+        audioManager = null
         serviceScope.cancel()
         sleepTimer.detach()
         mediaSession?.run {

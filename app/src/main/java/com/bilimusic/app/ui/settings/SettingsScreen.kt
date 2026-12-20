@@ -142,9 +142,9 @@ fun SettingsScreen(
                             icon = Icons.AutoMirrored.Outlined.VolumeUp,
                             title = "与其他 App 同时播放",
                             subtitle = if (uiState.keepPlayingWithOtherApps) {
-                                "已开启：抖音/微信等前台软件出声时，本 App 继续播放（不申请音频焦点）"
+                                "已开启：其他 App 出声时继续播放；麦克风被占用或蓝牙/耳机断开时仍会自动暂停"
                             } else {
-                                "已关闭：其他 App 开始放声音时，本 App 会自动暂停"
+                                "已关闭：其他 App 出声时自动暂停（音频焦点）；麦克风/断连保护同样生效"
                             },
                             checked = uiState.keepPlayingWithOtherApps,
                             onCheckedChange = viewModel::setKeepPlayingWithOtherApps,
@@ -252,13 +252,15 @@ fun SettingsScreen(
             message = "本 App 默认不申请音频焦点（AudioFocus），以实现「和别的 App 同时出声互不打断」；" +
                 "这个行为可以在设置里用「与其他 App 同时播放」开关关掉，" +
                 "关掉后就是标准音乐 App 的行为：别的 App 出声时本 App 自动暂停。\n\n" +
+                "不论这个开关开不开，都有两条保护：蓝牙/有线耳机断开时自动暂停；别的 App 占用麦克风时自动暂停，" +
+                "释放后若占用前在播会自动恢复。\n\n" +
                 "默认模式（同时播放）下的已知限制：\n\n" +
-                "1. 来电、系统闹钟、语音助手占用音频通道属于系统/硬件层抢占，无法完全避免被静音。\n\n" +
+                "1. 来电、系统闹钟等系统级音频策略由系统控制，个别 ROM 可能静音或压低本 App。\n\n" +
                 "2. 部分国产 ROM（MIUI / ColorOS / HarmonyOS 等）有自己的后台播放管控，" +
                 "可能强制暂停或压低后台音量。可以在系统设置里为本 App 关闭电池优化。\n\n" +
                 "3. 不申请音频焦点的副作用：个别机型上系统音量面板可能不把本 App 识别为" +
                 "「活跃媒体会话」。这属于预期取舍，不是 Bug。\n\n" +
-                "4. 拔耳机不会自动暂停（同样是刻意设置）。\n\n" +
+                "4. 麦克风占用检测依赖系统 AudioRecordingCallback（Android 7.0+），个别 ROM 可能漏报。\n\n" +
                 "5. B 站取流地址只有 120 分钟有效期，过期会自动重新取流；接口为非官方接口，可能随时变更。",
             onDismiss = { showKnownLimits = false },
         )
