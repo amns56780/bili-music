@@ -7,3 +7,4 @@
 - **本地 main 与 origin/main 已分叉**（ahead 91 / behind 91）：不要 force push、不要合并。
   当前检出 `fix/android-drag` = origin/main @ 91672d0（v1.3.0）。要改代码：基于 origin/main 开新分支 → `git push origin HEAD:main`。
 - `HANDOVER.md` 是 2026-11-05 旧稿（过期）；以 `docs/PROJECT-MASTER.md` 为准。
+- 默认不主动跑自动测试（`testDebugUnitTest` / 冒烟 / UI 自动化）；改完只做必要编译/构建（`assembleRelease`），交用户自己启动实测；用户明确要求才跑测试（2026-12-20）。
