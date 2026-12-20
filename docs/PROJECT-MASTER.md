@@ -1,6 +1,6 @@
 # BiliMusic · 项目总纲（长期文档）
 
-> 最后更新：2026-12-20 ｜ 当前版本：**C++ 桌面版 v1.1.9** · **安卓版 v1.3.1**（C++1.1.9 本地已装未发；GitHub 最新 release：C++ v1.1.8 / Android v1.3.1）
+> 最后更新：2026-12-20 ｜ 当前版本：**C++ 桌面版 v1.1.9** · **安卓版 v1.3.2**（C++1.1.9 本地已装未发；GitHub 最新 release：C++ v1.1.8 / Android v1.3.2）
 > 本文是**长期文档**：项目结构、约定、发布流程、历史、待办。新 agent 先读 `AGENTS.md`，再读本文。
 > 细节补充：`cpp/docs/HANDOVER-AI.md`（C++，约 26KB，含根因/证据）、`source/HANDOVER.md`（安卓旧稿 2026-11-05，只作参考）。
 > 本文在 `F:/BiliMusic/docs/PROJECT-MASTER.md`，仓库里有同步副本 `cpp/docs/PROJECT-MASTER.md` 与 `source/docs/PROJECT-MASTER.md`。改一处要同步。

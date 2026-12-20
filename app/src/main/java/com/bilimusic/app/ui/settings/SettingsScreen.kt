@@ -255,6 +255,8 @@ fun SettingsScreen(
                 "关掉后就是标准音乐 App 的行为：别的 App 出声时本 App 自动暂停。\n\n" +
                 "不论这个开关开不开，都有两条保护：蓝牙/有线耳机断开时自动暂停；别的 App 占用麦克风时自动暂停，" +
                 "释放后若占用前在播会自动恢复。\n\n" +
+                "以上蓝牙/麦克风/音频焦点能力使用 Android 标准 API，适用于 Android 7.0+ 各品牌机型，不限于 ColorOS。" +
+                "只有第 5 条的 ColorOS 系统覆盖检测与提示是一加/OPPO 专属；其他品牌如有类似系统级总开关，也可能覆盖音频焦点。\n\n" +
                 "默认模式（同时播放）下的已知限制：\n\n" +
                 "1. 来电、系统闹钟等系统级音频策略由系统控制，个别 ROM 可能静音或压低本 App。\n\n" +
                 "2. 部分国产 ROM（MIUI / ColorOS / HarmonyOS 等）有自己的后台播放管控，" +
@@ -762,10 +764,10 @@ private fun SystemMultiAudioWarning(show: Boolean) {
     if (!systemMultiAudio) return
 
     ListItem(
-        headlineContent = { Text("系统「多应用同时输出音频」已开启") },
+        headlineContent = { Text("ColorOS「多应用同时输出音频」已开启") },
         supportingContent = {
             Text(
-                text = "它会拦截音频焦点丢失，使本开关无法让其他 App 暂停。请到 系统设置 → 声音与振动 → 更多设置 关闭「多应用同时输出音频」。",
+                text = "一加 / OPPO ColorOS 的这个总开关会拦截音频焦点丢失，使本开关无法让其他 App 暂停。请到 系统设置 → 声音与振动 → 更多设置 关闭它。其他品牌机型不受这条提示影响。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
