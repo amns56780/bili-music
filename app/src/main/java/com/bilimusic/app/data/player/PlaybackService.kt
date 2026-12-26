@@ -11,6 +11,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
@@ -79,6 +80,7 @@ class PlaybackService : MediaSessionService() {
     /** 跟着服务生命周期走的协程作用域，用于监听设置里的音频焦点开关 */
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    @androidx.annotation.OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
 
@@ -100,6 +102,8 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
+            // 上一首始终切上一首（Media3 默认：超过 maxSeekToPreviousPosition 就回本曲开头）
+            .setMaxSeekToPreviousPositionMs(Long.MAX_VALUE)
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
 

@@ -291,10 +291,10 @@ class PlaybackConnection @Inject constructor(
     fun previous() {
         scope.launch {
             controller?.let { player ->
-                when {
-                    player.currentPosition > 3_000L -> player.seekTo(0L)
-                    player.hasPreviousMediaItem() -> player.seekToPreviousMediaItem()
-                    else -> player.seekTo(0L)
+                if (player.hasPreviousMediaItem()) {
+                    player.seekToPreviousMediaItem()
+                } else {
+                    player.seekTo(0L)
                 }
             }
         }
