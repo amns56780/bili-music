@@ -1,5 +1,6 @@
 # source/ · Kotlin 仓库（安卓 + 旧桌面） · Agent 入口
 
+- **最新交接（2026-12-26）**：`docs/HANDOVER-2026-12-26.md`（当前状态 / 待办 / 20,819 项卸载残留调查）
 - 长期总纲（整个项目）：`docs/PROJECT-MASTER.md`
 - 安卓版：`app/`（versionCode/versionName 在 `app/build.gradle.kts`，当前 1.3.2 / 15）
 - 旧 Kotlin 桌面版：`desktop/`（packageVersion 1.2.1，仅参考）
